@@ -4,6 +4,8 @@ import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import {createIcons, FilePenLine, Files, Scissors, Minimize2, LayoutGrid, ShieldCheck, Sparkles, FileUp, Plus, Type, Layers, MousePointer2, SquareCheck, Calendar, PenLine, ScanText, PanelRightOpen, Minus, ChevronLeft, ChevronRight, FileText, FolderOpen, Save, Undo2, Redo2, Download, CheckCheck, FolderInput, PanelRight, ArrowUpRight, MousePointerClick, FileCheck2, WandSparkles, ArrowUp, ArrowDown, X, RotateCw, ArrowLeft, ArrowRight, SlidersHorizontal} from 'lucide';
 const iconPack = {FilePenLine, Files, Scissors, Minimize2, LayoutGrid, ShieldCheck, Sparkles, FileUp, Plus, Type, Layers, MousePointer2, SquareCheck, Calendar, PenLine, ScanText, PanelRightOpen, Minus, ChevronLeft, ChevronRight, FileText, FolderOpen, Save, Undo2, Redo2, Download, CheckCheck, FolderInput, PanelRight, ArrowUpRight, MousePointerClick, FileCheck2, WandSparkles, ArrowUp, ArrowDown, X, RotateCw, ArrowLeft, ArrowRight, SlidersHorizontal};
 import {detectFields, parsePageRanges} from './detection.js';
+import {exportEditedDocument} from './pdf-export.js';
+import {openWatermarkWorkspace} from './watermark-ui.js';
 import './style.css';
 
 const $=(s,r=document)=>r.querySelector(s);
@@ -19,7 +21,14 @@ const S={mode:'edit',fileName:'',raw:null,pdf:null,hash:null,count:0,page:1,scal
 let toastTimer;
 function toast(msg){const e=$('#toast');e.hidden=false;e.textContent=msg;clearTimeout(toastTimer);toastTimer=setTimeout(()=>e.hidden=true,4500);}
 function reportError(err){console.error(err);toast(err?.message||String(err));}
-function download(data,name,type='application/pdf'){const a=document.createElement('a');const u=URL.createObjectURL(new Blob([data],{type}));a.href=u;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(u),20000);}
+function download(data,name,type='application/pdf'){
+ const blob=new Blob([data],{type});
+ if(!blob.size)throw Error('Export produced an empty file.');
+ const url=URL.createObjectURL(blob),a=document.createElement('a');
+ a.href=url;a.download=name;a.style.display='none';
+ document.body.appendChild(a);a.click();a.remove();
+ setTimeout(()=>URL.revokeObjectURL(url),60000);
+}
 function stem(name){return String(name||'document').replace(/\.pdf$/i,'').replace(/[^a-zA-Z0-9_. -]/g,'_');}
 function copyFields(){return JSON.parse(JSON.stringify(S.fields));}
 function checkpoint(){S.undo.push(copyFields());if(S.undo.length>35)S.undo.shift();S.redo=[];}
@@ -30,7 +39,9 @@ function saveDraft(){try{if(key())localStorage.setItem(key(),JSON.stringify(S.fi
 function hashBytes(bytes){return crypto.subtle.digest('SHA-256',bytes.slice()).then(v=>[...new Uint8Array(v)].map(x=>x.toString(16).padStart(2,'0')).join('').slice(0,32));}
 function setMode(mode){S.mode=mode;$$('.rail-item').forEach(el=>el.classList.toggle('active',el.dataset.tool===mode));
   $('#main').classList.remove('view-enter');void $('#main').offsetHeight;$('#main').classList.add('view-enter');
-  if(mode==='edit'){if(S.pdf)showEditor();else showWelcome();}else showUtility(mode);
+  if(mode==='edit'){if(S.pdf)showEditor();else showWelcome();}
+  else if(mode==='watermark')openWatermarkWorkspace({main:$('#main'),state:S,icon,icons:drawIcons,ensureRenderer,getPdfjs:()=>pdfjs,download,toast,reportError,stem,size});
+  else showUtility(mode);
 }
 function bindDrop(zone,multi=false){
  zone.addEventListener('dragover',e=>{e.preventDefault();zone.classList.add('dragover')});
@@ -121,6 +132,7 @@ function showEditor(){
      <button type="button" class="btn small" data-action="save-data" title="Download field values as JSON">${icon('save')} Save fields</button>
      <button type="button" class="btn small" data-action="undo" aria-label="Undo">${icon('undo-2')}</button>
      <button type="button" class="btn small" data-action="redo" aria-label="Redo">${icon('redo-2')}</button>
+     <button type="button" class="btn small" data-action="open-watermark">${icon('shield-check')} Watermark</button>
      <button type="button" class="btn primary" data-action="export">${icon('download')} Export PDF</button>
     </div>
    </div>
@@ -505,48 +517,17 @@ async function exportEditedPdf(){
  if(!S.raw)return toast('Open a PDF to edit first');
  if(S.working)return;
  S.working=true;
- const btn=$('[data-action="export"]');if(btn)btn.disabled=true;
+ const btn=$('[data-action="export"]');
+ if(btn){btn.disabled=true;btn.textContent='Exporting…';}
  try{
-  const {PDFDocument,StandardFonts,rgb}=await import('pdf-lib');
-  const doc=await PDFDocument.load(S.raw.slice());
-  const form=doc.getForm();
-  const font=await doc.embedFont(StandardFonts.Helvetica);
-  const pages=doc.getPages();
-  const visited=new Set();
-  for(const f of S.fields){
-   if(f.source!=='existing'||!f.fieldName||visited.has(f.fieldName))continue;
-   visited.add(f.fieldName);
-   let field;try{field=form.getField(f.fieldName);}catch(e){console.warn('Cannot find original field',f.fieldName);continue;}
-   if(f.type==='checkbox'){
-    if(f.value&&typeof field.check==='function')field.check();
-    else if(!f.value&&typeof field.uncheck==='function')field.uncheck();
-   }else if(typeof field.setText==='function')field.setText(String(f.value??''));
-   else if(typeof field.select==='function'&&f.value){try{field.select(String(f.value));}catch(e){console.warn('Unsupported dropdown selection',e);}}
-  }
-  for(const f of S.fields.filter(f=>f.source==='added')){
-   const page=pages[f.page-1];if(!page)continue;
-   const x=Math.max(0,f.x),y=Math.max(0,f.y),width=Math.max(12,f.width),height=Math.max(11,f.height);
-   const name='pdfmaster_'+f.id.replace(/[^a-zA-Z0-9_]/g,'_');
-   const options={x,y,width,height,borderWidth:0,textColor:rgb(0.11,0.17,0.26)};
-   if(f.type==='checkbox'){
-    const box=form.createCheckBox(name);
-    box.addToPage(page,options);
-    if(f.value)box.check();
-   }else{
-    const field=form.createTextField(name);
-    field.addToPage(page,options);
-    field.setFontSize(Math.max(7,Math.min(20,f.fontSize||11)));
-    if(f.value)field.setText(String(f.value));
-   }
-  }
-  form.updateFieldAppearances(font);
-  const result=await doc.save({useObjectStreams:true});
+  const result=await exportEditedDocument(S.raw,S.fields);
   download(result,stem(S.fileName)+'-edited.pdf');
-  toast('Exported editable PDF ('+size(result.byteLength)+')');
- }catch(e){
-  if(/WinAnsi|encode|glyph/i.test(e.message||''))toast('Unsupported character for this PDF font. Please use Latin text or export another way.');
-  else reportError(e);
- }finally{S.working=false;if(btn)btn.disabled=false;}
+  toast('PDF exported ('+size(result.byteLength)+'). Added text has no boxes or borders.');
+ }catch(err){reportError(err);}
+ finally{
+  S.working=false;
+  if(btn){btn.disabled=false;btn.innerHTML=icon('download')+' Export PDF';drawIcons();}
+ }
 }
 function saveFormData(){
  if(!S.pdf)return;
@@ -578,6 +559,10 @@ async function handleAction(button){
  if(!action)return;
  try{
   if(action==='open'){ $('#file-input').value='';$('#file-input').click();return;}
+  if(action==='open-watermark'){
+    S.watermarkSource={name:S.fileName,bytes:S.raw.slice()};
+    setMode('watermark');location.hash='watermark';return;
+  }
   if(action==='pick-tool'){
    S.action=button.dataset.tool;
    $$('.tool-switch').forEach(el=>{el.classList.toggle('active',el===button);el.setAttribute('aria-pressed',el===button?'true':'false');});
@@ -639,5 +624,5 @@ window.addEventListener('keydown',e=>{
 });
 let resizeTimeout;
 window.addEventListener('resize',()=>{clearTimeout(resizeTimeout);resizeTimeout=setTimeout(()=>{if(S.mode==='edit'&&S.pdf&&!S.manualZoom)void renderPage();},120);});
-window.addEventListener('hashchange',()=>{const hash=location.hash.slice(1);if(['edit','merge','split','compress','organize'].includes(hash)&&hash!==S.mode)setMode(hash);});
-setMode(['edit','merge','split','compress','organize'].includes(location.hash.slice(1))?location.hash.slice(1):'edit');
+window.addEventListener('hashchange',()=>{const hash=location.hash.slice(1);if(['edit','watermark','merge','split','compress','organize'].includes(hash)&&hash!==S.mode)setMode(hash);});
+setMode(['edit','watermark','merge','split','compress','organize'].includes(location.hash.slice(1))?location.hash.slice(1):'edit');

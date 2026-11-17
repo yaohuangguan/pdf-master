@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {writeFile} from 'node:fs/promises';
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
 import {PDFDocument} from 'pdf-lib';
 import {detectFields,labelSegments,parsePageRanges} from '../src/detection.js';
@@ -12,9 +11,6 @@ test('detects Birthday / Date / Month separately', async()=>{
  const input=doc.getForm().createTextField('email');
  input.addToPage(page,{x:160,y:605,width:240,height:22});
  const bytes=await doc.save();
- await writeFile(new URL('./fixture.pdf',import.meta.url),bytes);
- const other=await PDFDocument.create();other.addPage([300,300]).drawText('SECOND DOCUMENT',{x:18,y:252,size:12});
- await writeFile(new URL('./fixture2.pdf',import.meta.url),await other.save());
  const source=await pdfjs.getDocument({data:bytes.slice()}).promise;
  const result=await detectFields(await source.getPage(1),pdfjs,[],1);
  assert.ok(result.find(f=>f.name.startsWith('Birthday')),JSON.stringify(result));
