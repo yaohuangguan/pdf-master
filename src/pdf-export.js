@@ -4,7 +4,7 @@ import {parsePageRanges} from './detection.js';
 export const DEFAULT_WATERMARK = Object.freeze({
   kind: 'text', text: 'For Quashed Employment Verification Only',
   opacity: 0.23, size: 28, rotation: -35, color: '#64748b',
-  placement: 'center', repeat: 'single', pages: 'all', range: '',
+  placement: 'center', xRatio: 0.5, yRatio: 0.5, repeat: 'single', pages: 'all', range: '',
   imageBytes: null, imageMime: '', imageName: ''
 });
 
@@ -25,7 +25,11 @@ function pageIndexes(config, count) {
   return Array.from({length: count}, (_, i) => i);
 }
 
-function centerAt(pageW, pageH, placement) {
+function centerAt(pageW, pageH, placement, config = {}) {
+  if(placement === 'custom') return [
+    pageW*clamp(config.xRatio ?? 0.5, 0, 1),
+    pageH*(1-clamp(config.yRatio ?? 0.5, 0, 1))
+  ];
   const m = 48;
   const positions = {
     center: [pageW/2, pageH/2],
@@ -87,7 +91,7 @@ export async function applyWatermark(document, settings) {
           if(anchors.length<180)anchors.push([x,y]);
         }
       }
-    } else anchors.push(centerAt(width,height,config.placement));
+    } else anchors.push(centerAt(width,height,config.placement,config));
     for(const [cx,cy] of anchors) {
       const {x,y} = rotatedAnchor(cx,cy,drawW,drawH,rotation);
       if(image) page.drawImage(image,{x,y,width:drawW,height:drawH,rotate:degrees(rotation),opacity});

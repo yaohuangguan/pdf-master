@@ -13,6 +13,8 @@
 - [x] Hover/focus expanding tool rail and fields drawer; pin drawer; keyboard focus; reduced-motion support.
 - [x] Accessible DOM labels so Browser Runner / Shared Tabs can fill fields without a dedicated MCP.
 - [x] Local PDF watermark studio: text or PNG/JPEG, opacity, rotation, scale, tiling, placement, page ranges and preview.
+- [x] Drag a single watermark onto the live page preview and save the matching normalized position in the exported PDF.
+- [x] Local IndexedDB PDF workspace: import, thumbnails, page previews, rename/delete, multiple inputs, chained tool operations, and save-new-version without forced download.
 
 ## Next: correctness and document coverage
 - [ ] True OCR for image-only PDFs with a clear per-page confidence score and manual review.

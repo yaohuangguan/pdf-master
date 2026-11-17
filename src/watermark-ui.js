@@ -1,9 +1,11 @@
 import {DEFAULT_WATERMARK, watermarkPdf} from './pdf-export.js';
+import {parsePageRanges} from './detection.js';
 
 // Each PDF and image remains in memory inside the browser.
-export function openWatermarkWorkspace({main, state, icon, icons, ensureRenderer, getPdfjs, download, toast, reportError, stem, size}) {
+export function openWatermarkWorkspace({main, state, icon, icons, ensureRenderer, getPdfjs, download, toast, reportError, stem, size, saveWorkspace, pickWorkspace}) {
   if(!state.watermark)state.watermark={...DEFAULT_WATERMARK};
   const w=state.watermark;
+  state.watermarkPreviewPage=1;
   main.innerHTML=`
     <section class="utility-page watermark-workspace">
       <span class="eyebrow">${icon('shield-check')} PRIVATE PDF WATERMARKS</span>
@@ -13,7 +15,10 @@ export function openWatermarkWorkspace({main, state, icon, icons, ensureRenderer
         <div class="utility-card watermark-settings">
           <div class="watermark-file-row">
             <div><strong id="wm-filename">${state.watermarkSource?.name || 'No PDF selected'}</strong><small id="wm-filesize">${state.watermarkSource ? size(state.watermarkSource.bytes.length) : 'Choose a PDF to start'}</small></div>
-            <button type="button" class="btn small" id="wm-choose">${icon('folder-open')} ${state.watermarkSource?'Change PDF':'Choose PDF'}</button>
+            <div class="wm-source-actions">
+              <button type="button" class="btn small" id="wm-from-workspace">${icon('layers')} From Workspace</button>
+              <button type="button" class="btn small" id="wm-choose">${icon('folder-open')} ${state.watermarkSource?'Change PDF':'Choose PDF'}</button>
+            </div>
           </div>
           <div class="watermark-presets">
             <label for="wm-preset">Quick preset</label>
@@ -41,7 +46,7 @@ export function openWatermarkWorkspace({main, state, icon, icons, ensureRenderer
             </label>
             <label>Placement
               <select id="wm-placement">
-                <option value="center">Center</option><option value="header">Top center</option><option value="footer">Bottom center</option>
+                <option value="center">Center</option><option value="custom">Custom (dragged)</option><option value="header">Top center</option><option value="footer">Bottom center</option>
                 <option value="top-left">Top left</option><option value="top-right">Top right</option>
                 <option value="bottom-left">Bottom left</option><option value="bottom-right">Bottom right</option>
               </select>
@@ -65,11 +70,17 @@ export function openWatermarkWorkspace({main, state, icon, icons, ensureRenderer
               <input id="wm-range" type="text" placeholder="e.g. 1-3, 5" />
             </label>
           </div>
-          <button type="button" class="btn primary wm-export" id="wm-run">${icon('download')} Export watermarked PDF</button>
-          <p id="wm-status" class="hint" role="status">The exported copy contains the watermark permanently. Your source PDF is unchanged.</p>
+          <div class="wm-export-actions">
+            <button type="button" class="btn" id="wm-download">${icon('download')} Download</button>
+            <button type="button" class="btn primary wm-export" id="wm-run">${icon('layers')} Save to Workspace</button>
+          </div>
+          <p id="wm-status" class="hint" role="status">Save to Workspace without downloading, or download explicitly. The original PDF stays unchanged.</p>
         </div>
         <div class="watermark-preview-card">
-          <div class="watermark-preview-head"><strong>Live preview</strong><small id="wm-preview-page">Page 1</small></div>
+          <div class="watermark-preview-head"><strong>Live preview · drag watermark to move</strong>
+            <div class="wm-page-controls"><button type="button" id="wm-prev" aria-label="Previous page">‹</button>
+            <small id="wm-preview-page">Page 1</small>
+            <button type="button" id="wm-next" aria-label="Next page">›</button></div></div>
           <div class="watermark-preview-stage" id="wm-preview">
             <div class="watermark-empty">Choose a PDF to preview the watermark.</div>
           </div>
@@ -98,11 +109,16 @@ export function openWatermarkWorkspace({main, state, icon, icons, ensureRenderer
     layer.replaceChildren();
     if(w.kind==='image' && !state.watermarkImageUrl)return;
     if(w.kind==='text'&&!w.text?.trim())return;
-    if(w.pages==='custom' && w.range?.trim() && !w.range.split(/[^0-9]+/).includes('1')) {
-      layer.innerHTML='<span class="wm-outside-page">Page 1 may not be selected</span>';return;
+    let customPages=[];
+    if(w.pages==='custom' && w.range?.trim()){
+      try{customPages=parsePageRanges(w.range,state.watermarkPageCount||1).map(n=>n+1);}catch{}
     }
-    if(w.pages==='last' && (state.watermarkPageCount||1)>1) {
-      layer.innerHTML='<span class="wm-outside-page">The last page will be watermarked</span>';return;
+    if(w.pages==='custom' && customPages.length && !customPages.includes(state.watermarkPreviewPage||1)) {
+      layer.innerHTML='<span class="wm-outside-page">This page is outside the selected range</span>';return;
+    }
+    if((w.pages==='last' && (state.watermarkPreviewPage||1)!==(state.watermarkPageCount||1))||
+      (w.pages==='first'&&(state.watermarkPreviewPage||1)!==1)) {
+      layer.innerHTML='<span class="wm-outside-page">This page is outside the selected range</span>';return;
     }
     const ratio=($('preview-canvas')?.clientWidth||420)/(state.watermarkPageWidth||612);
     const width=layer.clientWidth||420, height=layer.clientHeight||560;
@@ -116,7 +132,8 @@ export function openWatermarkWorkspace({main, state, icon, icons, ensureRenderer
       const loc={
         center:[width/2,height/2],header:[width/2,m],footer:[width/2,height-m],
         'top-left':[width*.25,m+14],'top-right':[width*.75,m+14],
-        'bottom-left':[width*.25,height-m-14],'bottom-right':[width*.75,height-m-14]
+        'bottom-left':[width*.25,height-m-14],'bottom-right':[width*.75,height-m-14],
+        custom:[width*Math.max(0,Math.min(1,Number(w.xRatio??.5))),height*Math.max(0,Math.min(1,Number(w.yRatio??.5)))]
       };
       positions=[loc[w.placement]||loc.center];
     }
@@ -134,6 +151,30 @@ export function openWatermarkWorkspace({main, state, icon, icons, ensureRenderer
         element.style.fontSize=Math.max(7,w.size*ratio)+'px';
         element.style.color=w.color;element.style.fontWeight='700';
       }
+      if(w.repeat!=='tile'){
+        element.classList.add('wm-draggable');
+        element.title='Drag to position watermark';
+        element.addEventListener('pointerdown',event=>{
+          if(event.button!==0 && event.pointerType==='mouse')return;
+          event.preventDefault();event.stopPropagation();
+          const box=layer.getBoundingClientRect();
+          const startX=x,startY=y,originX=event.clientX,originY=event.clientY;
+          element.setPointerCapture(event.pointerId);
+          const move=e=>{
+            const nextX=Math.max(0,Math.min(box.width,startX+e.clientX-originX));
+            const nextY=Math.max(0,Math.min(box.height,startY+e.clientY-originY));
+            w.xRatio=nextX/box.width;w.yRatio=nextY/box.height;
+            w.placement='custom';$('placement').value='custom';
+            element.style.left=nextX+'px';element.style.top=nextY+'px';
+          };
+          element.addEventListener('pointermove',move);
+          element.addEventListener('pointerup',()=>{
+            element.removeEventListener('pointermove',move);
+            refreshOverlay();
+          },{once:true});
+          element.addEventListener('pointercancel',()=>element.removeEventListener('pointermove',move),{once:true});
+        });
+      }
       layer.appendChild(element);
     }
   }
@@ -144,7 +185,9 @@ export function openWatermarkWorkspace({main, state, icon, icons, ensureRenderer
     try {
       await ensureRenderer();
       const doc=await getPdfjs().getDocument({data:source.bytes.slice()}).promise;
-      const page=await doc.getPage(1),base=page.getViewport({scale:1});
+      const targetPage=Math.max(1,Math.min(doc.numPages,state.watermarkPreviewPage||1));
+      state.watermarkPreviewPage=targetPage;
+      const page=await doc.getPage(targetPage),base=page.getViewport({scale:1});
       const viewport=page.getViewport({scale:Math.min(.9,460/base.width)});
       const canvas=document.createElement('canvas');canvas.id='wm-preview-canvas';
       const dpr=Math.min(window.devicePixelRatio||1,2);
@@ -158,7 +201,8 @@ export function openWatermarkWorkspace({main, state, icon, icons, ensureRenderer
       holder.style.width=viewport.width+'px';holder.style.height=viewport.height+'px';
       const layer=document.createElement('div');layer.id='wm-preview-layer';layer.className='wm-preview-layer';
       holder.append(canvas,layer);$('preview').replaceChildren(holder);
-      $('preview-page').textContent='Page 1 of '+state.watermarkPageCount;
+      $('preview-page').textContent='Page '+targetPage+' of '+state.watermarkPageCount;
+      $('prev').disabled=targetPage===1;$('next').disabled=targetPage===state.watermarkPageCount;
       refreshOverlay();
     }catch(err){$('preview').textContent='Could not preview this PDF: '+err.message;reportError(err);}
   }
@@ -167,7 +211,8 @@ export function openWatermarkWorkspace({main, state, icon, icons, ensureRenderer
     try {
       const bytes=new Uint8Array(await file.arrayBuffer());
       if(String.fromCharCode(...bytes.slice(0,4))!=='%PDF')throw Error('Choose a valid PDF.');
-      state.watermarkSource={name:file.name,bytes};
+      state.watermarkSource={name:file.name,bytes,workspaceId:null};
+      state.watermarkPreviewPage=1;
       $('filename').textContent=file.name;$('filesize').textContent=size(bytes.byteLength);
       await paintFirstPage();
     }catch(err){reportError(err);}
@@ -192,21 +237,43 @@ export function openWatermarkWorkspace({main, state, icon, icons, ensureRenderer
     refreshOverlay();
   });
   $('choose').addEventListener('click',()=>$('pdf-file').click());
+  $('from-workspace').addEventListener('click',async()=>{
+    try{
+      const files=await pickWorkspace({title:'Watermark a PDF from Workspace'});
+      if(!files.length)return;
+      const file=files[0];
+      state.watermarkSource={name:file.name,bytes:file.bytes.slice(),workspaceId:file.id};
+      state.watermarkPreviewPage=1;
+      $('filename').textContent=file.name;$('filesize').textContent=size(file.bytes.byteLength);
+      await paintFirstPage();
+    }catch(err){reportError(err);}
+  });
+  $('prev').addEventListener('click',()=>{state.watermarkPreviewPage=Math.max(1,state.watermarkPreviewPage-1);void paintFirstPage();});
+  $('next').addEventListener('click',()=>{state.watermarkPreviewPage=Math.min(state.watermarkPageCount,state.watermarkPreviewPage+1);void paintFirstPage();});
   $('pdf-file').addEventListener('change',e=>void choosePdf(e.target.files?.[0]));
   $('preview').addEventListener('dragover',e=>e.preventDefault());
   $('preview').addEventListener('drop',e=>{e.preventDefault();void choosePdf([...e.dataTransfer.files].find(f=>/\.pdf$/i.test(f.name)));});
-  $('run').addEventListener('click',async()=>{
+  async function exportWatermark(destination='workspace'){
     if(!state.watermarkSource)return toast('Choose a PDF first.');
     if(state.working)return;
-    state.working=true;$('run').disabled=true;$('status').textContent='Creating watermarked PDF locally…';
+    state.working=true;$('run').disabled=true;$('download').disabled=true;
+    $('status').textContent='Creating watermarked PDF locally…';
     try {
       const result=await watermarkPdf(state.watermarkSource.bytes,w);
-      download(result,stem(state.watermarkSource.name)+'-watermarked.pdf');
-      $('status').textContent='Downloaded '+size(result.byteLength)+'. Your original PDF was not changed.';
-      toast('Watermarked PDF ready: '+size(result.byteLength));
+      const name=stem(state.watermarkSource.name)+'-watermarked.pdf';
+      if(destination==='download')download(result,name);
+      else await saveWorkspace(name,result,{
+        operation:'watermark',
+        sourceIds:[state.watermarkSource.workspaceId].filter(Boolean)
+      });
+      $('status').textContent=(destination==='download'?'Downloaded ':'Saved to Workspace: ')+name+
+        ' ('+size(result.byteLength)+'). Your original PDF was not changed.';
+      toast(destination==='download'?'Watermarked PDF downloaded':'Watermarked PDF saved to Workspace.');
     }catch(err){$('status').textContent='Export failed: '+err.message;reportError(err);}
-    finally{state.working=false;$('run').disabled=false;}
-  });
+    finally{state.working=false;$('run').disabled=false;$('download').disabled=false;}
+  }
+  $('run').addEventListener('click',()=>void exportWatermark('workspace'));
+  $('download').addEventListener('click',()=>void exportWatermark('download'));
   syncControls();
   if(state.watermarkSource)void paintFirstPage();
 }

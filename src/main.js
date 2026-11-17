@@ -6,6 +6,8 @@ const iconPack = {FilePenLine, Files, Scissors, Minimize2, LayoutGrid, ShieldChe
 import {detectFields, parsePageRanges} from './detection.js';
 import {exportEditedDocument} from './pdf-export.js';
 import {openWatermarkWorkspace} from './watermark-ui.js';
+import {saveWorkspaceDocument} from './workspace-storage.js';
+import {showWorkspaceView, pickWorkspaceDocuments} from './workspace-ui.js';
 import './style.css';
 
 const $=(s,r=document)=>r.querySelector(s);
@@ -19,6 +21,7 @@ const S={mode:'edit',fileName:'',raw:null,pdf:null,hash:null,count:0,page:1,scal
   fields:[],suggestions:[],selected:null,action:'select',renderId:0,renderTask:null,viewport:null,
   mergeFiles:[],organize:[],working:false,panelPinned:false,undo:[],redo:[],scanBusy:false};
 let toastTimer;
+let workspaceCleanup=null;
 function toast(msg){const e=$('#toast');e.hidden=false;e.textContent=msg;clearTimeout(toastTimer);toastTimer=setTimeout(()=>e.hidden=true,4500);}
 function reportError(err){console.error(err);toast(err?.message||String(err));}
 function download(data,name,type='application/pdf'){
@@ -37,10 +40,13 @@ function redo(){if(!S.redo.length)return;S.undo.push(copyFields());S.fields=S.re
 function key(){return S.hash?'pdfmaster.v1.'+S.hash:null;}
 function saveDraft(){try{if(key())localStorage.setItem(key(),JSON.stringify(S.fields));}catch(e){console.warn('Local storage unavailable',e);}}
 function hashBytes(bytes){return crypto.subtle.digest('SHA-256',bytes.slice()).then(v=>[...new Uint8Array(v)].map(x=>x.toString(16).padStart(2,'0')).join('').slice(0,32));}
-function setMode(mode){S.mode=mode;$$('.rail-item').forEach(el=>el.classList.toggle('active',el.dataset.tool===mode));
+function setMode(mode){
+  if(workspaceCleanup){workspaceCleanup();workspaceCleanup=null;}
+  S.mode=mode;$$('.rail-item').forEach(el=>el.classList.toggle('active',el.dataset.tool===mode));
   $('#main').classList.remove('view-enter');void $('#main').offsetHeight;$('#main').classList.add('view-enter');
   if(mode==='edit'){if(S.pdf)showEditor();else showWelcome();}
-  else if(mode==='watermark')openWatermarkWorkspace({main:$('#main'),state:S,icon,icons:drawIcons,ensureRenderer,getPdfjs:()=>pdfjs,download,toast,reportError,stem,size});
+  else if(mode==='watermark')openWatermarkWorkspace({main:$('#main'),state:S,icon,icons:drawIcons,ensureRenderer,getPdfjs:()=>pdfjs,download,toast,reportError,stem,size,saveWorkspace:saveWorkspaceDocument,pickWorkspace:pickWorkspaceDocuments});
+  else if(mode==='workspace')void showWorkspaceView({main:$('#main'),icon,drawIcons,ensureRenderer,getPdfjs:()=>pdfjs,download,toast,reportError,onOpen:openWorkspaceDocument,active:()=>S.mode==='workspace'}).then(cleanup=>{if(S.mode==='workspace')workspaceCleanup=cleanup;else cleanup?.();}).catch(reportError);
   else showUtility(mode);
 }
 function bindDrop(zone,multi=false){
@@ -58,6 +64,7 @@ function showWelcome(){
    <div class="upload-icon">${icon('file-up')}</div><strong>Drop your PDF here</strong>
    <p>Or browse files on your computer</p><span class="btn primary">${icon('plus')} Choose PDF</span>
   </div>
+  <div class="welcome-workspace-row"><button type="button" class="btn" data-action="pick-workspace-edit">${icon('folder-open')} Open from Workspace</button><button type="button" class="btn" data-action="open-workspace">${icon('layers')} View Workspace</button></div>
   <div class="feature-grid">
    <div class="feature-card"><div class="feature-icon">${icon('type')}</div><strong>Smart forms & editing</strong><p>Fill existing forms or add text, dates and checkboxes to almost any PDF.</p></div>
    <div class="feature-card"><div class="feature-icon">${icon('layers')}</div><strong>Every page, your way</strong><p>Merge, extract, reorder and rotate with simple controls.</p></div>
@@ -68,7 +75,7 @@ function showWelcome(){
  $('#drop-zone').addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();$('#file-input').click();}});
  bindDrop($('#drop-zone'));drawIcons();
 }
-async function loadPdf(file){
+async function loadPdf(file,workspaceId=null){
  try{
   await ensureRenderer();
   const raw=new Uint8Array(await file.arrayBuffer());
@@ -76,7 +83,7 @@ async function loadPdf(file){
   S.renderId++;if(S.renderTask){try{S.renderTask.cancel();}catch{}}
   if(S.pdf){try{await S.pdf.destroy();}catch{}}
   const pdf=await pdfjs.getDocument({data:raw.slice(),useSystemFonts:true}).promise;
-  S.pdf=pdf;S.raw=raw;S.fileName=file.name;S.count=pdf.numPages;S.page=1;S.fields=[];S.suggestions=[];S.undo=[];S.redo=[];S.selected=null;S.action='select';S.scale=1;S.manualZoom=false;
+  S.pdf=pdf;S.raw=raw;S.fileName=file.name;S.workspaceSourceId=workspaceId;S.count=pdf.numPages;S.page=1;S.fields=[];S.suggestions=[];S.undo=[];S.redo=[];S.selected=null;S.action='select';S.scale=1;S.manualZoom=false;
   S.hash=await hashBytes(raw);
   for(let n=1;n<=pdf.numPages;n++){
     const page=await pdf.getPage(n);
@@ -129,11 +136,13 @@ function showEditor(){
     <div class="file-heading"><span class="file-icon">${icon('file-text')}</span><span><strong title="${esc(S.fileName)}">${esc(S.fileName)}</strong><small>${S.count} pages · ${size(S.raw.length)}</small></span></div>
     <div class="header-actions">
      <button type="button" class="btn small" data-action="open">${icon('folder-open')} Open</button>
+     <button type="button" class="btn small" data-action="pick-workspace-edit">${icon('layers')} From Workspace</button>
      <button type="button" class="btn small" data-action="save-data" title="Download field values as JSON">${icon('save')} Save fields</button>
      <button type="button" class="btn small" data-action="undo" aria-label="Undo">${icon('undo-2')}</button>
      <button type="button" class="btn small" data-action="redo" aria-label="Redo">${icon('redo-2')}</button>
      <button type="button" class="btn small" data-action="open-watermark">${icon('shield-check')} Watermark</button>
-     <button type="button" class="btn primary" data-action="export">${icon('download')} Export PDF</button>
+     <button type="button" class="btn primary" data-action="export">${icon('layers')} Save to Workspace</button>
+     <button type="button" class="btn small" data-action="export-download">${icon('download')} Download</button>
     </div>
    </div>
    <div class="editor-body">
@@ -319,23 +328,29 @@ function showUtility(mode){
     <span class="upload-icon" style="margin:0 auto">${icon('file-up')}</span><strong>${mode==='merge'?'Add PDF files':'Choose a PDF'}</strong>
     <p>${fileHelp}</p><button class="btn primary" type="button" data-action="utility-choose">${icon('plus')} Choose files</button>
    </div>
+   <div class="utility-import-actions"><button class="btn" type="button" data-action="utility-workspace">${icon('layers')} Choose from Workspace</button></div>
    <div id="utility-files"></div>
    <div id="utility-options"></div>
    <div id="utility-progress" class="tool-progress" role="status"></div>
-   <div class="utility-actions"><button type="button" class="btn primary" id="utility-run" data-action="utility-run">${icon('download')} ${mode==='merge'?'Merge & download':mode==='split'?'Extract & download':mode==='compress'?'Compress & download':'Save organized PDF'}</button></div>
+   <div class="utility-actions">
+      <button type="button" class="btn" id="utility-download" data-action="utility-download">${icon('download')} Download PDF</button>
+      <button type="button" class="btn primary" id="utility-run" data-action="utility-run">${icon('layers')} Save to Workspace</button>
+    </div>
   </div>
   <div class="feature-grid" style="grid-template-columns:repeat(2,1fr)">
    <div class="feature-card"><strong>${icon('shield-check')} Everything stays local</strong><p>Your documents never leave your browser for processing.</p></div>
-   <div class="feature-card"><strong>${icon('file-check-2')} Preserve the original</strong><p>PDF Master always downloads a new file. Your source remains untouched.</p></div>
+   <div class="feature-card"><strong>${icon('file-check-2')} Preserve the original</strong><p>Save a new version to Workspace or explicitly download it. Your source remains untouched.</p></div>
   </div>
  </section>`;
  const zone=$('#utility-drop');
  zone.addEventListener('click',e=>{if(!e.target.closest('[data-action]'))$('#merge-file-input').click();});
  zone.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();$('#merge-file-input').click();}});
  bindDrop(zone,true);
- if(mode==='merge'){renderUtilityFiles();renderUtilityOptions();}
- else if(S.pdf){ S.mergeFiles=[{name:S.fileName,bytes:S.raw.slice()}];renderUtilityFiles();renderUtilityOptions();}
- else {S.mergeFiles=[];renderUtilityFiles();renderUtilityOptions();}
+ if(S.utilityPrefill){S.utilityPrefill=false;}
+ else if(mode==='merge'){S.mergeFiles=[];}
+ else if(S.pdf){S.mergeFiles=[{name:S.fileName,bytes:S.raw.slice(),workspaceId:S.workspaceSourceId||null}];}
+ else{S.mergeFiles=[];}
+ renderUtilityFiles();renderUtilityOptions();
  drawIcons();
 }
 function addMergeFiles(files){
@@ -420,11 +435,11 @@ function drawOrganize(){
   </div>`).join('')+'</div>';
  drawIcons();
 }
-async function runUtility(){
+async function runUtility(destination='workspace'){
  if(S.working)return;
  const files=S.mergeFiles;
  if(!files.length){toast('Select PDF files first');return;}
- S.working=true;const run=$('#utility-run');run.disabled=true;
+ S.working=true;const run=$('#utility-run'),down=$('#utility-download');if(run)run.disabled=true;if(down)down.disabled=true;
  const progress=$('#utility-progress');progress.classList.add('show');progress.textContent='Processing your PDF locally…';
  try{
   let output,name;
@@ -481,13 +496,14 @@ async function runUtility(){
    }
    name=stem(files[0].name)+'-compressed.pdf';
   }
-  download(output,name);
+  if(destination==='download')download(output,name);
+  else await saveWorkspaceDocument(name,output,{operation:S.mode,sourceIds:files.map(file=>file.workspaceId).filter(Boolean)});
   const original=files.reduce((n,f)=>n+f.bytes.byteLength,0);
   const difference=(1-output.byteLength/original)*100;
-  progress.textContent='Downloaded '+size(output.byteLength)+'. '+(difference>=0?'Reduced by '+difference.toFixed(1)+'%':'Output is '+Math.abs(difference).toFixed(1)+'% larger than source.');
-  toast('PDF exported: '+size(output.byteLength));
+  progress.textContent=(destination==='download'?'Downloaded ':'Saved to Workspace: ')+name+' ('+size(output.byteLength)+'). '+(difference>=0?'Reduced by '+difference.toFixed(1)+'%':'Output is '+Math.abs(difference).toFixed(1)+'% larger than source.');
+  toast(destination==='download'?'PDF downloaded':'PDF saved to Workspace. Open Workspace to continue editing.');
  }catch(e){progress.textContent='Could not process PDF: '+e.message;reportError(e);}
- finally{S.working=false;run.disabled=false;}
+ finally{S.working=false;if(run)run.disabled=false;if(down)down.disabled=false;}
 }
 
 function makeAddedField(f){
@@ -513,20 +529,22 @@ async function changePage(n){
  const area=$('#canvas-scroll');if(area)area.scrollTop=0;
  await renderPage();
 }
-async function exportEditedPdf(){
+async function exportEditedPdf(destination='workspace'){
  if(!S.raw)return toast('Open a PDF to edit first');
  if(S.working)return;
  S.working=true;
- const btn=$('[data-action="export"]');
- if(btn){btn.disabled=true;btn.textContent='Exporting…';}
+ const btn=$('[data-action="export"]'),down=$('[data-action="export-download"]');
+ if(btn){btn.disabled=true;btn.textContent='Saving…';}if(down)down.disabled=true;
  try{
   const result=await exportEditedDocument(S.raw,S.fields);
-  download(result,stem(S.fileName)+'-edited.pdf');
-  toast('PDF exported ('+size(result.byteLength)+'). Added text has no boxes or borders.');
+  const name=stem(S.fileName)+'-edited.pdf';
+  if(destination==='download')download(result,name);
+  else await saveWorkspaceDocument(name,result,{operation:'edit',sourceIds:[S.workspaceSourceId].filter(Boolean)});
+  toast(destination==='download'?'PDF downloaded ('+size(result.byteLength)+')':'Saved '+name+' to Workspace ('+size(result.byteLength)+').');
  }catch(err){reportError(err);}
  finally{
   S.working=false;
-  if(btn){btn.disabled=false;btn.innerHTML=icon('download')+' Export PDF';drawIcons();}
+  if(btn){btn.disabled=false;btn.innerHTML=icon('layers')+' Save to Workspace';}if(down)down.disabled=false;drawIcons();
  }
 }
 function saveFormData(){
@@ -554,15 +572,38 @@ async function importFormData(file){
   saveDraft();refreshFields();toast('Saved form values restored');
  }catch(e){reportError(e);}
 }
+async function openWorkspaceDocument(item,mode){
+  if(mode==='edit'){
+    const file=new File([item.bytes],item.name,{type:'application/pdf'});
+    await loadPdf(file,item.id);location.hash='edit';
+  }else if(mode==='watermark'){
+    S.watermarkSource={name:item.name,bytes:item.bytes.slice(),workspaceId:item.id};
+    setMode('watermark');location.hash='watermark';
+  }else{
+    S.mergeFiles=[{name:item.name,bytes:item.bytes.slice(),workspaceId:item.id}];
+    S.utilityPrefill=true;setMode(mode);location.hash=mode;
+  }
+}
+async function pickFromWorkspace(mode){
+  const files=await pickWorkspaceDocuments({multiple:mode==='merge',title:mode==='merge'?'Choose PDFs to merge':'Choose a PDF for '+mode});
+  if(!files.length)return;
+  if(mode==='edit'||mode==='watermark'){await openWorkspaceDocument(files[0],mode);return;}
+  const added=files.map(file=>({name:file.name,bytes:file.bytes.slice(),workspaceId:file.id}));
+  if(mode==='merge')S.mergeFiles.push(...added);else S.mergeFiles=added.slice(0,1);
+  renderUtilityFiles();renderUtilityOptions();
+}
 async function handleAction(button){
  const action=button.dataset.action;
  if(!action)return;
  try{
   if(action==='open'){ $('#file-input').value='';$('#file-input').click();return;}
   if(action==='open-watermark'){
-    S.watermarkSource={name:S.fileName,bytes:S.raw.slice()};
+    S.watermarkSource={name:S.fileName,bytes:S.raw.slice(),workspaceId:S.workspaceSourceId||null};
     setMode('watermark');location.hash='watermark';return;
   }
+  if(action==='open-workspace'){setMode('workspace');location.hash='workspace';return;}
+  if(action==='pick-workspace-edit'){await pickFromWorkspace('edit');return;}
+  if(action==='utility-workspace'){await pickFromWorkspace(S.mode);return;}
   if(action==='pick-tool'){
    S.action=button.dataset.tool;
    $$('.tool-switch').forEach(el=>{el.classList.toggle('active',el===button);el.setAttribute('aria-pressed',el===button?'true':'false');});
@@ -585,13 +626,15 @@ async function handleAction(button){
   else if(action==='toggle-fields'){S.panelPinned=!S.panelPinned;$('#field-panel')?.classList.toggle('pinned',S.panelPinned);}
   else if(action==='pin-panel'){S.panelPinned=!S.panelPinned;$('#field-panel')?.classList.toggle('pinned',S.panelPinned);button.setAttribute('aria-pressed',String(S.panelPinned));button.setAttribute('aria-label',S.panelPinned?'Unpin field sidebar':'Pin field sidebar');}
   else if(action==='undo')undo();else if(action==='redo')redo();
-  else if(action==='export')await exportEditedPdf();
+  else if(action==='export')await exportEditedPdf('workspace');
+  else if(action==='export-download')await exportEditedPdf('download');
   else if(action==='import'){
    const input=document.createElement('input');input.type='file';input.accept='.json,application/json';
    input.addEventListener('change',async()=>{if(input.files?.[0])await importFormData(input.files[0]);});input.click();
   }else if(action==='save-data')saveFormData();
   else if(action==='utility-choose'){$('#merge-file-input').value='';$('#merge-file-input').click();}
-  else if(action==='utility-run')await runUtility();
+  else if(action==='utility-run')await runUtility('workspace');
+  else if(action==='utility-download')await runUtility('download');
   else if(action==='move-file-up'||action==='move-file-down'){
    const from=Number(button.dataset.index),to=from+(action==='move-file-up'?-1:1);
    if(to>=0&&to<S.mergeFiles.length){[S.mergeFiles[from],S.mergeFiles[to]]=[S.mergeFiles[to],S.mergeFiles[from]];renderUtilityFiles();}
@@ -624,5 +667,5 @@ window.addEventListener('keydown',e=>{
 });
 let resizeTimeout;
 window.addEventListener('resize',()=>{clearTimeout(resizeTimeout);resizeTimeout=setTimeout(()=>{if(S.mode==='edit'&&S.pdf&&!S.manualZoom)void renderPage();},120);});
-window.addEventListener('hashchange',()=>{const hash=location.hash.slice(1);if(['edit','watermark','merge','split','compress','organize'].includes(hash)&&hash!==S.mode)setMode(hash);});
-setMode(['edit','watermark','merge','split','compress','organize'].includes(location.hash.slice(1))?location.hash.slice(1):'edit');
+window.addEventListener('hashchange',()=>{const hash=location.hash.slice(1);if(['edit','workspace','watermark','merge','split','compress','organize'].includes(hash)&&hash!==S.mode)setMode(hash);});
+setMode(['edit','workspace','watermark','merge','split','compress','organize'].includes(location.hash.slice(1))?location.hash.slice(1):'edit');

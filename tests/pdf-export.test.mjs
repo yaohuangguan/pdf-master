@@ -57,3 +57,20 @@ test('existing form values are updated and not deleted',async()=>{
  const result=await PDFDocument.load(output);
  assert.equal(result.getForm().getTextField('fullName').getText(),'Sam Yao');
 });
+
+test('custom watermark position follows the dragged normalized center',async()=>{
+ const src=await sourceDoc();
+ const result=await watermarkPdf(src,{...DEFAULT_WATERMARK,
+   text:'POSITION TARGET',rotation:0,size:18,opacity:.5,
+   placement:'custom',xRatio:.72,yRatio:.28,pages:'first',repeat:'single'});
+ const reader=await pdfjs.getDocument({data:result.slice()}).promise;
+ const page=await reader.getPage(1);
+ const items=(await page.getTextContent()).items;
+ const item=items.find(x=>x.str.includes('POSITION TARGET'));
+ assert.ok(item,'watermark text must remain selectable and be written into the PDF');
+ const centerX=item.transform[4]+item.width/2;
+ const centerY=item.transform[5]+18/2;
+ assert.ok(Math.abs(centerX-612*.72)<7,'watermark x centered on pointer coordinate: '+centerX);
+ assert.ok(Math.abs(centerY-792*(1-.28))<15,'watermark y centered on pointer coordinate: '+centerY);
+ if(typeof reader.destroy==='function')await reader.destroy();
+});
