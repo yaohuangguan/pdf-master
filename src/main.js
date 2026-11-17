@@ -397,7 +397,7 @@ async function renderUtilityOptions(){
   });
   $('#compress-quality').addEventListener('input',e=>$('#quality-percent').textContent=e.target.value+'%');
  }else if(mode==='organize'){
-  e.innerHTML='<div id="organize-preview"><p class="hint">'+(selected?'Loading page thumbnails…':'Choose a PDF above to preview and organize its pages.')+'</p></div><p class="hint">Use the arrow buttons to change page order, rotate to turn pages, and X to exclude pages. Only the downloaded copy is changed.</p>';
+  e.innerHTML='<div id="organize-preview"><p class="hint">'+(selected?'Loading page thumbnails…':'Choose a PDF above to preview and organize its pages.')+'</p></div><p class="hint">Use the arrow buttons to change page order, rotate to turn pages, and X to exclude pages. Only the saved or downloaded copy is changed.</p>';
   if(selected)void buildOrganizePreview(selected);
  }
  drawIcons();

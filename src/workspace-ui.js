@@ -95,7 +95,7 @@ export async function showWorkspaceView({main,icon,drawIcons,ensureRenderer,getP
         <span class="ws-doc-copy"><strong title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</strong>
         <small>${formatSize(item.size)} · ${escapeHtml(item.operation)}</small>
         <small>${stamp(item.updatedAt)}</small></span>
-      </button>`).join(''):'<p class="ws-no-match">No matching documents.</p>';
+      </button>`).join(''):'<p class="ws-no-match">'+(items.length?'No matching documents.':'No PDFs yet. Use Add PDFs to start your workspace.')+'</p>';
     drawIcons();
     // Thumbnails are generated only for visible cards, with at most two renderers.
     void drawThumbnails(shown.slice(0,24));
